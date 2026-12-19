@@ -746,6 +746,20 @@ set_target_properties(AilaShared PROPERTIES OUTPUT_NAME "AilaShared")
 # Executable: Aila
 # ============================================================
 add_executable(Aila src/main.cpp ${CLI_SOURCES})
+
+# Opt-in native text runner; independent of the Qwen worker ABI.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(AilaMuse EXCLUDE_FROM_ALL src/models/MuseMain.cpp src/models/MuseOps.cpp)
+    add_executable(AilaMuseMatvecTests EXCLUDE_FROM_ALL tests/models/MuseMatvecTests.cpp)
+    add_executable(AilaMuseOpsTests EXCLUDE_FROM_ALL tests/models/MuseOpsTest.cpp src/models/MuseOps.cpp)
+    get_filename_component(MUSE_COMPILER_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(t AilaMuse AilaMuseMatvecTests AilaMuseOpsTests)
+        set_property(TARGET ${t} APPEND PROPERTY BUILD_RPATH "${MUSE_COMPILER_BIN}/../lib")
+        target_include_directories(${t} PRIVATE src third_party/simdjson)
+        target_compile_options(${t} PRIVATE -fno-fast-math)
+        target_link_libraries(${t} PRIVATE AilaSyclOptions simdjson ${CMAKE_DL_LIBS})
+    endforeach()
+endif()
 target_compile_definitions(Aila PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN AILA_STATIC_LIB)
 target_link_libraries(Aila PRIVATE AilaLib)
 aila_enable_sycl_pch(Aila SOURCES src/main.cpp ${CLI_SOURCES})
