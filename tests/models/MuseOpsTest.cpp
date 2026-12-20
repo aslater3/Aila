@@ -109,11 +109,41 @@ static void test_batch(sycl::queue& q,bool sliding){
     for(int i=0;i<B*D;i++) close(o[i],r[i]);
     std::cout<<"causal batch parity sliding="<<sliding<<" PASS\n";
 }
+static void test_selection(sycl::queue& q){
+    constexpr int n=202048;
+    Usm<float> logits(q,n);Usm<int> tmp(q,(n+255)/256+1);
+    std::fill_n(logits.p,n,-7.f);
+    logits[n-1]=logits[257]=2.f;
+    if(muse::gpu_argmax(q,logits.p,n,tmp.p)!=257)throw std::runtime_error("tie");
+    for(unsigned bits:{0x7fc00000u,0xff800000u,0x7f800000u}){
+        logits[123456]=sycl::bit_cast<float>(bits);
+        if(muse::gpu_argmax(q,logits.p,n,tmp.p)!=-1)throw std::runtime_error("nonfinite");
+    }
+    std::cout<<"FP32 argmax tie/NaN/Inf PASS\n";
+}
+static void test_ring(sycl::queue& q){
+    constexpr int B=32,D=4096,K=256,W=2048,P=W+B;
+    Usm<float> x(q,B*D),y(q,B*D),k(q,B*K),v(q,B*K),kk(q,B*K),o(q,B*D),r(q,B*D),s(q,B*32*W);
+    Usm<sycl::half> kc(q,P*K),vc(q,P*K),sk(q,W*K),sv(q,W*K);
+    for(int pos:{2047,2048,2049,2079,4159}){
+        for(int t=std::max(0,pos-W);t<pos;t++)for(int j=0;j<K;j++){
+            kc[(t%P)*K+j]=sk[(t%W)*K+j]=std::sin(.003f*(t*K+j));
+            vc[(t%P)*K+j]=sv[(t%W)*K+j]=std::cos(.007f*(t*K+j));
+        }
+        for(int i=0;i<B*D;i++)x[i]=y[i]=std::sin(i*.033f);
+        for(int i=0;i<B*K;i++){k[i]=kk[i]=std::cos(i*.017f);v[i]=std::sin(i*.0017f);}
+        muse::attention(q,x.p,k.p,v.p,kc.p,vc.p,o.p,pos,true,W,s.p,B,B);
+        for(int t=0;t<B;t++)muse::attention(q,y.p+t*D,kk.p+t*K,v.p+t*K,sk.p,sv.p,r.p+t*D,pos+t,true,W,s.p);
+        q.wait_and_throw();
+        for(int i=0;i<B*D;i++)close(o[i],r[i]);
+        std::cout<<"guarded ring vs serial pos="<<pos<<" PASS\n";
+    }
+}
 int main() {
     try {
         sycl::queue q(sycl::default_selector_v,sycl::property::queue::in_order{});
         std::cout<<q.get_device().get_info<sycl::info::device::name>()<<"\n";
-        test_elementwise(q);
+        test_selection(q);test_ring(q);test_elementwise(q);
         test_batch(q,false); test_batch(q,true);
         test_attention(q,false,8,0); test_attention(q,false,8,5);
         test_attention(q,true,4,0); test_attention(q,true,4,7);

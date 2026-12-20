@@ -50,4 +50,32 @@ template<int Batch=1,bool Fused=false> inline sycl::event project(sycl::queue& q
         }
     });
 }
+
+// Each half subgroup reads one contiguous affine block. Two independent
+// accumulators avoid serializing the two halves of each byte.
+inline sycl::event project_pair(sycl::queue& queue,const Block* weights,
+                                const float* x,float* y,int rows,int cols){
+    if(cols%128 || rows%8)throw std::invalid_argument("bad paired Q4 shape");
+    return queue.parallel_for(sycl::nd_range<1>(size_t(rows)*16,128),[=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+        auto sg=it.get_sub_group();
+        int row=it.get_global_linear_id()/16,lane=sg.get_local_linear_id();
+        const Block* w=weights+row*(cols/64);
+        float lo=0,hi=0;
+        for(int i=lane/8;i<cols/64;i+=2){
+            int j=(lane%8)*4;
+            float scale=w[i].scale,bias=w[i].bias;
+            unsigned bits;
+            __builtin_memcpy(&bits,w[i].codes+j,4);
+            const float* in=x+i*64+j;
+            #pragma unroll
+            for(int b=0;b<4;b++){
+                unsigned c=bits>>(8*b);
+                lo=sycl::fma(in[b],sycl::fma(float(c&15),scale,bias),lo);
+                hi=sycl::fma(in[b+32],sycl::fma(float((c>>4)&15),scale,bias),hi);
+            }
+        }
+        float total=sycl::reduce_over_group(sg,lo+hi,sycl::plus<float>());
+        if(!lane)y[row]=total;
+    });
+}
 }
