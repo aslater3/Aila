@@ -753,7 +753,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(AilaMuseMatvecTests EXCLUDE_FROM_ALL tests/models/MuseMatvecTests.cpp)
     add_executable(AilaMuseOpsTests EXCLUDE_FROM_ALL tests/models/MuseOpsTest.cpp src/models/MuseOps.cpp)
     get_filename_component(MUSE_COMPILER_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    foreach(t AilaMuse AilaMuseMatvecTests AilaMuseOpsTests)
+    add_executable(AilaMusePPTests EXCLUDE_FROM_ALL tests/models/MusePPTest.cpp)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/MusePP.bin
+        COMMAND ocloc compile -file ${CMAKE_CURRENT_SOURCE_DIR}/src/models/MusePP.cl -device dg2
+            -output MusePP -out_dir ${CMAKE_CURRENT_BINARY_DIR} -output_no_suffix -options "-cl-std=CL2.0"
+        DEPENDS src/models/MusePP.cl VERBATIM)
+    add_custom_target(MusePPBinary DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/MusePP.bin)
+    foreach(t AilaMuse AilaMusePPTests)
+        target_link_libraries(${t} PRIVATE ze_loader)
+        add_dependencies(${t} MusePPBinary)
+    endforeach()
+    foreach(t AilaMuse AilaMuseMatvecTests AilaMuseOpsTests AilaMusePPTests)
         set_property(TARGET ${t} APPEND PROPERTY BUILD_RPATH "${MUSE_COMPILER_BIN}/../lib")
         target_include_directories(${t} PRIVATE src third_party/simdjson)
         target_compile_options(${t} PRIVATE -fno-fast-math)

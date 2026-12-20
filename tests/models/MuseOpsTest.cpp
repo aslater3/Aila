@@ -98,7 +98,7 @@ static void test_attention(sycl::queue& queue, bool sliding, int capacity, int p
     std::cout<<"attention "<<(sliding?"sliding":"full")<<" capacity="<<capacity<<" pos="<<pos<<" PASS\n";
 }
 static void test_batch(sycl::queue& q,bool sliding){
-    constexpr int B=8, D=4096, K=256;
+    constexpr int B=32, D=4096, K=256;
     Usm<float> x(q,B*D),y(q,B*D),k(q,B*K),v(q,B*K),kk(q,B*K),o(q,B*D),r(q,B*D),s(q,B*32*B);
     Usm<sycl::half> kc(q,B*K),vc(q,B*K);
     for(int i=0;i<B*D;i++) x[i]=y[i]=std::sin(i*.033f);

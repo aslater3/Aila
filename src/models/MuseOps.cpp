@@ -43,7 +43,7 @@ void output_scale(sycl::queue& queue, float* logits, int n) {
 void attention(sycl::queue& queue, float* q, float* k, float* v,
                sycl::half* kc, sycl::half* vc, float* out, int pos,
                bool sliding, int capacity, float* scratch, int rows) {
-    if(rows<1 || rows>8 || (rows>1 && pos>capacity-rows))throw std::invalid_argument("batch crosses ring boundary");
+    if(rows<1 || rows>32 || (rows>1 && pos>capacity-rows))throw std::invalid_argument("batch crosses ring boundary");
     if (pos < 0 || capacity <= 0 || (!sliding && pos >= capacity) ||
         (sliding && capacity > 2048))
         throw std::invalid_argument("Invalid Muse attention position/cache capacity");
