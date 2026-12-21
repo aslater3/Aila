@@ -22,7 +22,7 @@
 // projected e2e >= 5% TTFT on the 14K fixture).
 #include "core/Context.hpp"
 #include "ops/GatedDeltaNetOps.hpp"
-#include "GdnPrefillVariant.hpp"
+#include "ops/GdnPrefillVariant.hpp"
 #include "utils/EnvUtils.hpp"
 
 #include <algorithm>
@@ -492,6 +492,7 @@ int main(int argc, char** argv) {
                               << " out_max_abs=" << p.out_max_abs
                               << " pass=" << (p.pass() ? "yes" : "FAIL") << "\n";
                     require(p.pass(), "SLM variant parity guard failed");
+                    if (arms[ai].r == 32) require(p.bitwise(), "R32 must preserve every bit");
                 }
             }
         }

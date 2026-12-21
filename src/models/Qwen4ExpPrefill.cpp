@@ -1,10 +1,12 @@
 #include "Qwen4ExpBnb4Backend.hpp"
 #include "../ops/AttentionOps.hpp"
+#include "../ops/GdnPrefillVariant.hpp"
 #include "../ops/QsaIndexerOps.hpp"
 #include "../ops/Qwen4ExpAttentionPair.hpp"
 #include "../utils/EnvUtils.hpp"
 #include "../profile/Profiling.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <exception>
 
 using bf16 = sycl::ext::oneapi::bfloat16;
@@ -176,6 +178,8 @@ void Qwen4ExpBnb4Backend::RunAttentionLayerTile(
                 if (gdn_chunk_mode_ > 0 && (count > 64 || !cold_epoch_enabled_) &&
                     ops::try_linear_delta_prefill_chunked(ctx, layer.geom, d_weights, d_state,
                         gdn_chunk_scratch_, input, output, length, use_gdn_xmx)) {
+                    if (gdn_chunk_calls_ == 0 && aila::env::read_flag("AILA_Q4E_GDN_SLM32", false))
+                        std::fprintf(stderr, "[Q4E screen] chunked GDN selected, rows=%d\n", length);
                     ++gdn_chunk_calls_;
                 } else if (length == 2 && !interior && !verify_gdn_order &&
                            !gpuNf4Q8ReferenceForTest_ && !decodeHcReferenceForTest_ &&
@@ -196,6 +200,20 @@ void Qwen4ExpBnb4Backend::RunAttentionLayerTile(
                     d_state.conv_head = (d_state.conv_head + 2) % layer.geom.conv_rows;
                     d_state.device_state_dirty = true;
                 } else {
+                    // Never replace the chunked/XMX, checkpoint or verify path.
+                    static const bool slm32 = aila::env::read_flag("AILA_Q4E_GDN_SLM32", false);
+                    if (slm32 && !interior && !defer_hist && !verify_gdn_order &&
+                        !gpuNf4Q8ReferenceForTest_ && !decodeHcReferenceForTest_ &&
+                        (length == 512 || length == 1024) && layer.geom.q_heads == 16 &&
+                        layer.geom.v_heads == 32 && layer.geom.gate_act == ops::GateActivation::Sigmoid &&
+                        !aila::env::read_flag("AILA_Q4E_GDN_MLP_PREFETCH", false) &&
+                        ctx.queue().get_device().get_info<sycl::info::device::local_mem_size>() >= 32768 &&
+                        ops::run_linear_delta_prefill_gpu_batched_slm(ctx, layer.geom, d_weights,
+                            d_state, input, output, length, 32)) {
+                        static const int logged = std::fprintf(stderr, "[Q4E screen] SLM32 dispatched, rows=%d\n", length);
+                        (void)logged;
+                        return;
+                    }
                     ops::run_linear_delta_prefill_gpu_batched(ctx, layer.geom, d_weights, d_state,
                         input, output, length, verify_gdn_order && allowQ8 && count <= 4 && !interior,
                         false, defer_hist);

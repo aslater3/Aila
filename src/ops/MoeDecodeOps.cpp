@@ -4,6 +4,7 @@
 #include <aurex/ops_llm_ext.hpp>
 #include <sycl/ext/intel/math.hpp>
 #include <cstddef>
+#include <cstdio>
 #include <type_traits>
 #include "utils/EnvUtils.hpp"
 
@@ -676,7 +677,7 @@ sycl::event launch_moe_decode_down_weighted_accumulate(
     });
 }
 
-template <bool UseNested, bool FixedNested256 = false>
+template <bool UseNested, bool FixedNested256 = false, bool UniformScale = false>
 sycl::event launch_moe_decode_down_to_rank_f32(
     Context& ctx,
     const std::array<MoeExpertSlotDev, 16>& slot_ptrs,
@@ -740,7 +741,7 @@ sycl::event launch_moe_decode_down_to_rank_f32(
                         const uint32_t d4 = *reinterpret_cast<const uint32_t*>(down_packed_row + byte_offset);
                         const size_t scale_index = block_base + (byte_offset / (blocksize / 2));
                         float da;
-                        if (blocksize == 64) {
+                        if (!UniformScale && blocksize == 64) {
                             const float da_leader = (sg_lane == 0 || sg_lane == 8)
                                 ? load_expert_absmax<UseNested, FixedNested256>(
                                       slot.down_absmax, slot.down_nested, scale_index)
@@ -1247,6 +1248,18 @@ sycl::event moe_decode_down_to_rank_f32(
         }
 
         if (is_nested) {
+            // Same NF4 scale index per lane, no change to the reduction tree.
+            // Device descriptor and resident Q8/Aurex dispatches stay untouched.
+            static const bool uniform_down = aila::env::read_flag("AILA_Q4E_UNIFORM_DOWN", false);
+            if (uniform_down && nested_fixed256 && blocksize == 64 && !quant_map &&
+                in_features == 512 && out_features == 2048 && top_k == 8) {
+                static const int logged = std::fprintf(stderr, "[Q4E screen] uniform down selected\n");
+                (void)logged;
+                return launch_moe_decode_down_to_rank_f32<true, true, true>(
+                    ctx, slot_ptrs, rank_ptrs, token_ptrs, h, down_acc,
+                    num_active_experts, top_k, in_features, out_features, blocksize,
+                    quant_map, dep_event);
+            }
             if (nested_fixed256) return launch_moe_decode_down_to_rank_f32<true, true>(
                 ctx, slot_ptrs, rank_ptrs, token_ptrs, h, down_acc,
                 num_active_experts, top_k, in_features, out_features, blocksize,

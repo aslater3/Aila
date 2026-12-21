@@ -297,6 +297,7 @@ set(CORE_OPS_SOURCES
     src/ops/DFlash2L0Ops.cpp
     src/models/DFlash2DraftModel.cpp
     src/ops/GatedDeltaNetOps.cpp
+    src/ops/GdnPrefillVariant.cpp
     src/ops/GdnChunkOps.cpp
     src/ops/HyperConnectionOps.cpp
     src/ops/MoeRouterOps.cpp
@@ -1182,7 +1183,6 @@ target_link_libraries(AilaQwen4ExpMoeBench PRIVATE AilaCoreOps)
 
 add_executable(AilaQwen4ExpGdnBench
     perf/qwen4exp/q4e_gdn_bench.cpp
-    perf/qwen4exp/GdnPrefillVariant.cpp
     src/core/ExecutionTrace.cpp
 )
 target_compile_definitions(AilaQwen4ExpGdnBench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN AILA_STATIC_LIB)
@@ -1205,6 +1205,10 @@ target_include_directories(AilaQwen4ExpDecodeMoeBench PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/simdjson
 )
 target_link_libraries(AilaQwen4ExpDecodeMoeBench PRIVATE AilaCoreOps)
+option(AILA_BENCH_QWEN4_35B "Use 2048/512/top8 geometry in the decode MoE benchmark only" OFF)
+if(AILA_BENCH_QWEN4_35B)
+    target_compile_definitions(AilaQwen4ExpDecodeMoeBench PRIVATE AILA_BENCH_QWEN4_35B=1)
+endif()
 
 add_executable(AilaQwen4ExpPrefillSupplyBench perf/qwen4exp/q4e_prefill_supply_bench.cpp)
 target_compile_definitions(AilaQwen4ExpPrefillSupplyBench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN AILA_STATIC_LIB)

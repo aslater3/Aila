@@ -39,9 +39,11 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr int kHidden = 2560;
-constexpr int kInter = 640;
-constexpr int kTopK = 10;
+#ifdef AILA_BENCH_QWEN4_35B
+constexpr int kHidden = 2048, kInter = 512, kTopK = 8;
+#else
+constexpr int kHidden = 2560, kInter = 640, kTopK = 10;
+#endif
 constexpr int kBlock = 64;
 constexpr int kNestedBlock = 256;
 
@@ -287,7 +289,11 @@ std::vector<int> parse_list(const std::string& text) {
 int main(int argc, char** argv) {
     try {
         Shapes shapes;
+#ifdef AILA_BENCH_QWEN4_35B
+        shapes.experts = {8};
+#else
         shapes.experts = {10, 20};
+#endif
         shapes.rows = {1};
         int iters = 100;
         int rounds = 3;
@@ -313,6 +319,12 @@ int main(int argc, char** argv) {
         if (chain_layers <= 0 || chain_experts <= 0 || chain_experts > 16)
             throw std::invalid_argument("chain bounds");
 
+#ifdef AILA_BENCH_QWEN4_35B
+        if (want_chain && chain_experts > kTopK) throw std::invalid_argument("chain exceeds top-k");
+        for (int n : shapes.experts) for (int rows : shapes.rows)
+            if (n > static_cast<long long>(rows) * kTopK)
+                throw std::invalid_argument("duplicate rank writes: reduce experts or increase rows");
+#endif
         Context ctx(nullptr, true);
         auto& q = ctx.queue();
         std::cout << std::fixed << std::setprecision(4)
@@ -376,13 +388,20 @@ int main(int argc, char** argv) {
                     fp32_pool = make_fp32_pool(ctx, static_cast<size_t>(experts),
                                                0x517cc1b7u + static_cast<uint32_t>(experts));
 
+                // For 35B keep (token,rank) pairs unique even on multi-row inputs.
                 std::vector<int> token_host(experts), rank_host(experts);
                 for (int e = 0; e < experts; ++e) {
                     token_host[e] = e % rows;
+#ifdef AILA_BENCH_QWEN4_35B
+                    rank_host[e] = e / rows;
+#else
                     rank_host[e] = e % kTopK;
+#endif
                 }
                 ctx.memcpy_h2d(token_ids, token_host.data(), experts * sizeof(int));
                 ctx.memcpy_h2d(ranks, rank_host.data(), experts * sizeof(int));
+                // Sparse batches leave unused rank rows unwritten.
+                q.memset(down, 0, down_count * sizeof(float)).wait_and_throw();
                 // h/down sentinels so an out-of-bounds write fails the guard.
                 {
                     std::vector<bf16> sentinel(64, bf16(-777.0f));
@@ -423,10 +442,10 @@ int main(int argc, char** argv) {
                         ctx, pool.dev_slots, ranks, h, down, experts, kTopK, kInter, kHidden, kBlock,
                         token_ids, nullptr, nullptr, true);
                 };
-                auto dn_array = [&]() {
+                auto dn_array = [&](bool fixed = false) {
                     return ops::moe_decode_down_to_rank_f32(
                         ctx, pool.host_slots.data(), rank_host.data(), h, down, experts, kTopK,
-                        kInter, kHidden, kBlock, token_host.data(), nullptr, nullptr, true);
+                        kInter, kHidden, kBlock, token_host.data(), nullptr, nullptr, true, fixed);
                 };
                 auto dn_fp32 = [&]() {
                     return ops::moe_decode_down_to_rank_f32(
@@ -517,6 +536,15 @@ int main(int argc, char** argv) {
                     ctx.memcpy_d2h(arr_h.data(), h, arr_h.size() * sizeof(bf16));
                     ctx.synchronize();
                     const auto cmp = compare_bits(arr_h, ref_h);
+                    if (cmp.mismatch) throw std::runtime_error("array gate mismatch");
+                    ctx.synchronize();
+                    q.memset(down, 0, ref_down.size() * sizeof(float)).wait_and_throw();
+                    dn_array(true);
+                    ctx.synchronize();
+                    ctx.memcpy_d2h(var_down.data(), down, var_down.size() * sizeof(float));
+                    ctx.synchronize();
+                    if (compare_bits(var_down, ref_down).mismatch)
+                        throw std::runtime_error("fixed host down differs from device reference");
                     std::cout << "[DECODE MOE PARITY] {\"arm\":\"array-vs-dev\",\"ref\":\"production-nested\""
                               << ",\"h_mismatch\":" << cmp.mismatch << "}" << std::endl;
                 }
@@ -538,7 +566,10 @@ int main(int argc, char** argv) {
                 ctx.synchronize();
                 result.dn_ref = time_arm(dn_ref, dn_bytes, "dn-ref-nested-div");
                 if (want_fp32) time_arm(dn_fp32, dn_fp32_bytes, "dn-ref-fp32");
-                if (experts <= 16) time_arm(dn_array, dn_bytes, "dn-ref-arrayform");
+                if (experts <= 16) {
+                    time_arm(dn_array, dn_bytes, "dn-ref-arrayform");
+                    time_arm([&] { return dn_array(true); }, dn_bytes, "dn-host-fixed");
+                }
                 result.dn_uniform = time_arm([&] { return dn_var(opt_div_uniform); }, dn_bytes,
                                              "dn-var-uniform");
                 result.dn_fixed = time_arm([&] { return dn_var(opt_fixed_div); }, dn_bytes,
@@ -557,7 +588,7 @@ int main(int argc, char** argv) {
                                    dsent.size() * sizeof(float));
                     ctx.synchronize();
                     bool ok = true;
-                    for (bf16 v : sentinel) ok = ok && static_cast<float>(v) == -777.0f;
+                    for (bf16 v : sentinel) ok = ok && static_cast<float>(v) == static_cast<float>(bf16(-777.0f));
                     for (float v : dsent) ok = ok && v == -777.0f;
                     std::cout << "[DECODE MOE GUARD] {\"experts\":" << experts << ",\"rows\":" << rows
                               << ",\"sentinel_ok\":" << (ok ? 1 : 0) << "}" << std::endl;
